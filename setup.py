@@ -1,13 +1,13 @@
 #!/usr/bin/env python
 
 import os
-from distutils.core import setup
+from setuptools import setup
 import subprocess
 
 # convert readme to rst format
 try:
-   import pypandoc
-   long_description = pypandoc.convert('README.md', 'rst')
+   with open('README.md') as f:
+       long_description = f.read()
 except:
    long_description = ''
 
@@ -24,6 +24,7 @@ setup(
     name='PodSixNet',
     description='Multiplayer networking library for games',
     long_description=long_description,
+    long_description_content_type="text/markdown",
     author='Chris McCormick',
     author_email='chris@mccormick.cx',
     url='https://github.com/chr15m/PodSixNet',

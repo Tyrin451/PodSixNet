@@ -1,7 +1,5 @@
-from __future__ import print_function
-
+import asyncio
 import sys
-from time import sleep, localtime
 from weakref import WeakKeyDictionary
 
 from PodSixNet.Server import Server
@@ -13,7 +11,7 @@ class ClientChannel(Channel):
     """
     def __init__(self, *args, **kwargs):
         self.nickname = "anonymous"
-        Channel.__init__(self, *args, **kwargs)
+        super().__init__(*args, **kwargs)
     
     def Close(self):
         self._server.DelPlayer(self)
@@ -23,17 +21,19 @@ class ClientChannel(Channel):
     ##################################
     
     def Network_message(self, data):
-        self._server.SendToAll({"action": "message", "message": data['message'], "who": self.nickname})
+        asyncio.create_task(
+            self._server.SendToAll({"action": "message", "message": data['message'], "who": self.nickname})
+        )
     
     def Network_nickname(self, data):
         self.nickname = data['nickname']
-        self._server.SendPlayers()
+        asyncio.create_task(self._server.SendPlayers())
 
 class ChatServer(Server):
     channelClass = ClientChannel
     
     def __init__(self, *args, **kwargs):
-        Server.__init__(self, *args, **kwargs)
+        super().__init__(*args, **kwargs)
         self.players = WeakKeyDictionary()
         print('Server launched')
     
@@ -43,24 +43,24 @@ class ChatServer(Server):
     def AddPlayer(self, player):
         print("New Player" + str(player.addr))
         self.players[player] = True
-        self.SendPlayers()
+        asyncio.create_task(self.SendPlayers())
         print("players", [p for p in self.players])
     
     def DelPlayer(self, player):
         print("Deleting Player" + str(player.addr))
         del self.players[player]
-        self.SendPlayers()
+        asyncio.create_task(self.SendPlayers())
     
-    def SendPlayers(self):
-        self.SendToAll({"action": "players", "players": [p.nickname for p in self.players]})
+    async def SendPlayers(self):
+        await self.SendToAll({"action": "players", "players": [p.nickname for p in self.players]})
     
-    def SendToAll(self, data):
-        [p.Send(data) for p in self.players]
-    
-    def Launch(self):
-        while True:
-            self.Pump()
-            sleep(0.0001)
+    async def SendToAll(self, data):
+        tasks = [p.Send(data) for p in self.players]
+        await asyncio.gather(*tasks)
+
+async def main(host, port):
+    s = ChatServer(localaddr=(host, int(port)))
+    await s.run()
 
 # get command line argument of server, port
 if __name__ == '__main__':
@@ -69,6 +69,7 @@ if __name__ == '__main__':
         print("e.g.", sys.argv[0], "localhost:31425")
     else:
         host, port = sys.argv[1].split(":")
-        s = ChatServer(localaddr=(host, int(port)))
-        s.Launch()
-
+        try:
+            asyncio.run(main(host, port))
+        except KeyboardInterrupt:
+            print("Server shutting down.")

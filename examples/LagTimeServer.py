@@ -1,9 +1,6 @@
-from __future__ import print_function
-
-from time import sleep, localtime
-from weakref import WeakKeyDictionary
-from time import time
+import asyncio
 import sys
+from time import time
 
 from PodSixNet.Server import Server
 from PodSixNet.Channel import Channel
@@ -13,7 +10,7 @@ class LagTimeChannel(Channel):
     This is the server representation of a single connected client.
     """
     def __init__(self, *args, **kwargs):
-        Channel.__init__(self, *args, **kwargs)
+        super().__init__(*args, **kwargs)
         self.count = 0
         self.times = []
     
@@ -24,31 +21,30 @@ class LagTimeChannel(Channel):
     ### Network specific callbacks ###
     ##################################
     
-    def Network_ping(self, data):
+    async def Network_ping(self, data):
         print(self, "ping %d round trip time was %f" % (data["count"], time() - self.times[data["count"]]))
-        self.Ping()
+        await self.Ping()
     
-    def Ping(self):
+    async def Ping(self):
         print(self, "Ping:", self.count)
         self.times.append(time())
-        self.Send({"action": "ping", "count": self.count})
+        await self.Send({"action": "ping", "count": self.count})
         self.count += 1
 
 class LagTimeServer(Server):
     channelClass = LagTimeChannel
     
     def __init__(self, *args, **kwargs):
-        Server.__init__(self, *args, **kwargs)
+        super().__init__(*args, **kwargs)
         print('Server launched')
     
     def Connected(self, channel, addr):
         print(channel, "Channel connected")
-        channel.Ping()
-    
-    def Launch(self):
-        while True:
-            self.Pump()
-            sleep(0.0001)
+        asyncio.create_task(channel.Ping())
+
+async def main(host, port):
+    s = LagTimeServer(localaddr=(host, int(port)))
+    await s.run()
 
 # get command line argument of server, port
 if __name__ == '__main__':
@@ -57,6 +53,7 @@ if __name__ == '__main__':
         print("e.g.", sys.argv[0], "localhost:31425")
     else:
         host, port = sys.argv[1].split(":")
-        s = LagTimeServer(localaddr=(host, int(port)))
-        s.Launch()
-
+        try:
+            asyncio.run(main(host, port))
+        except KeyboardInterrupt:
+            print("Server shutting down.")

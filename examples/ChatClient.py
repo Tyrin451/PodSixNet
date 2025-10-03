@@ -1,37 +1,46 @@
-from __future__ import print_function
-
+import asyncio
 import sys
-from time import sleep
-from sys import stdin, exit
-
-from PodSixNet.Connection import connection, ConnectionListener
-
-# This example uses Python threads to manage async input from sys.stdin.
-# This is so that I can receive input from the console whilst running the server.
-# Don't ever do this - it's slow and ugly. (I'm doing it for simplicity's sake)
-from _thread import *
+from PodSixNet.Connection import ConnectionListener
 
 class Client(ConnectionListener):
     def __init__(self, host, port):
-        self.Connect((host, port))
+        super().__init__()
+        self.host = host
+        self.port = port
+        self.input_task = None
+
+    async def run(self):
+        """
+        Connects to the server and starts a loop to handle user input.
+        """
+        await self.Connect((self.host, self.port))
         print("Chat client started")
         print("Ctrl-C to exit")
-        # get a nickname from the user before starting
+
         print("Enter your nickname: ")
-        connection.Send({"action": "nickname", "nickname": stdin.readline().rstrip("\n")})
-        # launch our threaded input loop
-        t = start_new_thread(self.InputLoop, ())
-    
-    def Loop(self):
-        connection.Pump()
-        self.Pump()
-    
-    def InputLoop(self):
-        # horrid threaded input loop
-        # continually reads from stdin and sends whatever is typed to the server
-        while 1:
-            connection.Send({"action": "message", "message": stdin.readline().rstrip("\n")})
-    
+        # Use an executor for the blocking stdin read
+        loop = asyncio.get_event_loop()
+        nickname = await loop.run_in_executor(None, sys.stdin.readline)
+        await self.Send({"action": "nickname", "nickname": nickname.rstrip("\n")})
+
+        # Start a task to read user input from the console
+        self.input_task = asyncio.create_task(self._input_loop())
+
+        # Keep the main task alive to allow the input loop and network loop to run
+        try:
+            await self.input_task
+        except asyncio.CancelledError:
+            pass
+
+    async def _input_loop(self):
+        """
+        Handles user input from stdin in a separate task.
+        """
+        loop = asyncio.get_event_loop()
+        while True:
+            message = await loop.run_in_executor(None, sys.stdin.readline)
+            await self.Send({"action": "message", "message": message.rstrip("\n")})
+
     #######################################
     ### Network event/message callbacks ###
     #######################################
@@ -44,16 +53,20 @@ class Client(ConnectionListener):
     
     # built in stuff
 
-    def Network_connected(self, data):
+    def Network_socketConnect(self, data):
         print("You are now connected to the server")
     
     def Network_error(self, data):
-        print('error:', data['error'][1])
-        connection.Close()
+        print('error:', data['error'])
+        if self.input_task:
+            self.input_task.cancel()
+        sys.exit()
     
     def Network_disconnected(self, data):
         print('Server disconnected')
-        exit()
+        if self.input_task:
+            self.input_task.cancel()
+        sys.exit()
 
 if __name__ == '__main__':
     if len(sys.argv) != 2:
@@ -61,7 +74,8 @@ if __name__ == '__main__':
         print("e.g.", sys.argv[0], "localhost:31425")
     else:
         host, port = sys.argv[1].split(":")
-        c = Client(host, int(port))
-        while 1:
-            c.Loop()
-            sleep(0.001)
+        client = Client(host, int(port))
+        try:
+            asyncio.run(client.run())
+        except (KeyboardInterrupt, SystemExit):
+            print("Client shutting down.")

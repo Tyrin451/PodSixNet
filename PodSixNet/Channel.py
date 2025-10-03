@@ -1,61 +1,95 @@
-from __future__ import print_function
-import sys
-
-from PodSixNet.asyncwrapper import asynchat
+import asyncio
 from PodSixNet.rencode import loads, dumps
 
-class Channel(asynchat.async_chat):
-    endchars = '\0---\0'
-    def __init__(self, conn=None, addr=(), server=None, map=None):
-        asynchat.async_chat.__init__(self, getattr(conn, "socket", conn), map)
+class Channel:
+    """
+    This is a wrapper around an asyncio reader and writer.
+    It is used by the Server to represent a single client connection.
+    """
+    endchars = b'\0---\0'
+
+    def __init__(self, reader, writer, addr=(), server=None):
+        self.reader = reader
+        self.writer = writer
         self.addr = addr
         self._server = server
-        self._ibuffer = b""
-        self.set_terminator(self.endchars.encode())
-        self.sendqueue = []
-    
-    def collect_incoming_data(self, data):
-        self._ibuffer += data
-    
-    def found_terminator(self):
-        data = loads(self._ibuffer)
-        self._ibuffer = b""
-        
-        if type(dict()) == type(data) and 'action' in data:
-            [getattr(self, n)(data) for n in ('Network_' + data['action'], 'Network') if hasattr(self, n)]
-        else:
-            print("OOB data:", data)
-    
-    def Pump(self):
-        [asynchat.async_chat.push(self, d) for d in self.sendqueue]
-        self.sendqueue = []
-    
-    def Send(self, data):
-        """Returns the number of bytes sent after enoding."""
-        outgoing = dumps(data) + self.endchars.encode()
-        self.sendqueue.append(outgoing)
-        return len(outgoing)
-    
-    def handle_connect(self):
+        self.active = True
+        # Call the user's Connected method if it exists
         if hasattr(self, "Connected"):
             self.Connected()
-        else:
-            print("Unhandled Connected()")
-    
-    def handle_error(self):
+
+    async def loop(self):
+        """
+        The main loop that reads data from the connection and handles it.
+        """
         try:
+            while self.active:
+                data = await self.reader.readuntil(self.endchars)
+                if not data:
+                    self.close()
+                    break
+
+                data = data[:-len(self.endchars)]
+
+                try:
+                    data = loads(data)
+                except Exception as e:
+                    print(f"Error decoding data from {self.addr}: {e}")
+                    continue
+
+                if isinstance(data, dict) and 'action' in data:
+                    action = data['action']
+                    # This logic is preserved from the original version.
+                    # It will call both the specific Network_action and the
+                    # generic Network method if both exist.
+                    handler_names = ('Network_' + action, 'Network')
+                    for handler_name in handler_names:
+                        if hasattr(self, handler_name):
+                            getattr(self, handler_name)(data)
+                else:
+                    print(f"OOB data from {self.addr}: {data}")
+
+        except (asyncio.IncompleteReadError, ConnectionResetError, BrokenPipeError):
+            pass # Client disconnected
+        except Exception as e:
+            if hasattr(self, "Error"):
+                self.Error(e)
+            else:
+                print(f"Channel error with {self.addr}: {e}")
+        finally:
             self.close()
-        except:
-            pass
-        if hasattr(self, "Error"):
-            self.Error(sys.exc_info()[1])
-        else:
-            asynchat.async_chat.handle_error(self)
-    
-    def handle_expt(self):
-        pass
-    
-    def handle_close(self):
+
+    async def Send(self, data):
+        """
+        Sends data to the connection.
+        """
+        if not self.active:
+            return 0
+        try:
+            outgoing = dumps(data) + self.endchars
+            self.writer.write(outgoing)
+            await self.writer.drain()
+            return len(outgoing)
+        except (ConnectionResetError, BrokenPipeError) as e:
+            if hasattr(self, "Error"):
+                self.Error(e)
+            else:
+                print(f"Channel Send error with {self.addr}: {e}")
+            self.close()
+            return 0
+
+    def close(self):
+        """
+        Closes the connection.
+        """
+        if not self.active:
+            return
+        self.active = False
+
         if hasattr(self, "Close"):
             self.Close()
-        asynchat.async_chat.handle_close(self)
+
+        try:
+            self.writer.close()
+        except Exception:
+            pass
